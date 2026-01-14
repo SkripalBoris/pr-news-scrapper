@@ -41,7 +41,7 @@ def get_gen_ai_pr_scrapping_response():
 
     response_text = response.text.replace("\n", '').replace("```", "").replace("json", "").strip()
     parsed_response = json.loads(response_text)
-    chunks = response.candidates[0].grounding_metadata.grounding_chunks
+    chunks = response.candidates[0].grounding_metadata.grounding_chunks if response.candidates[0].grounding_metadata else []
     for rank, item in enumerate(parsed_response, start=0):
         if chunks and len(chunks) > rank:
             chunk = chunks[rank]
