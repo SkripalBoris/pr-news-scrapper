@@ -21,31 +21,54 @@ def get_gen_ai_pr_scrapping_response():
 
     config = genai.types.GenerateContentConfig(
         system_instruction=f"Today's date is {today_formatted}. Use this for all time-sensitive queries." \
-            "When using the Google Search tool, prioritize recent articles from reliable sources." \
-            "For articles, ensure they were published within the last 3 days." \
-            "Respond only in JSON format as specified in the user prompt without any formatting or new line characters",
-        temperature=0.0,
+            "You are an expert PR & Communications analyst with deep knowledge of marketing trends and research methodologies." \
+            "When using Google Search, prioritize authoritative sources: industry publications (PRWeek, Adweek, Campaign), academic journals, reputable PR agencies' blogs, and established news outlets." \
+            "Strictly filter for content published within the last 3 days from {yesterday_formatted}." \
+            "Focus on actionable insights, original research, case studies, and trend analysis rather than promotional content." \
+            "Verify source credibility and avoid content farms, press release repositories without editorial context, or low-quality blogs." \
+            "Respond only in valid JSON format without any additional text, formatting, or markdown.",
+        temperature=0.1,
         tools=[grounding_tool]
     )
 
     response = client.models.generate_content(
         model="gemini-2.5-flash",
-        contents="Hey, imagine you are a PR & Communications expert who has a blog were you write about recent news and researches in PR and Marketing." \
-        f"Find a 10 most interesting recent researches and studies about PR and Marketing for yesterday {yesterday_formatted} in English language for US, Europe and Global markets" \
-        "and create a JSON, each object should contain next fields: "\
-        "{'title': 'Title of an article', 'published_date': 'Date of publishing', 'address': 'Article's URL', 'summary': 'Short one sentence summary' }" \
-        "Make sure the articles are from reliable sources (like prnewswire, teamtala, etc.) and were published no longer that 3 days ago." \
-        "Share the JSON string result only, without any additional text or formatting. ",
+        contents=f"As a senior PR & Communications analyst, find 8-10 truly valuable recent content pieces about PR and Marketing published between {yesterday_formatted} and today ({today_formatted})." \
+        "CRITICAL REQUIREMENTS:" \
+        "1. PRIORITIZE SUBSTANCE OVER HYPE: Focus on original research, data-driven insights, case studies with measurable results, and actionable strategies. Avoid generic 'trends' articles unless they contain specific data or methodologies." \
+        "2. AUTHORITATIVE SOURCES ONLY: Target PRWeek, Adweek, Campaign, Harvard Business Review, MIT Sloan, Journal of Marketing, Journal of Public Relations Research, major agency insights (Edelman, Weber Shandwick, Ketchum), reputable business publications (Forbes, Fast Company, Inc.), and academic institutions." \
+        "3. DIVERSE CONTENT TYPES: Seek mix of academic research (30%), industry reports (30%), case studies (20%), and strategic articles (20%)." \
+        "4. QUALITY FILTERS: Exclude content farms, student essays, promotional pieces, basic listicles without data, and sites with low domain authority." \
+        "5. GLOBAL PERSPECTIVE: Include US, European, and global market insights with specific regional data when available." \
+        "Create JSON array with objects containing: " \
+        "{'title': 'Exact title', 'published_date': 'YYYY-MM-DD', 'address': 'Direct URL', 'summary': 'Specific insights or findings (not generic description) 2 - 3 bullet points', 'source_type': 'research/report/case_study/article', 'quality_score': 'high/medium/low'}" \
+        "Return fewer than 10 items only if truly high-quality content is limited. Quality over quantity." \
+        "Pure JSON response only.",
         config=config
     )
 
+    if not response or not response.text:
+        print("Error: Empty response from API")
+        return []
+
     response_text = response.text.replace("\n", '').replace("```", "").replace("json", "").strip()
-    parsed_response = json.loads(response_text)
+
+    try:
+        parsed_response = json.loads(response_text)
+    except json.JSONDecodeError as e:
+        print(f"Error parsing JSON response: {e}")
+        print(f"Response text: {response_text}")
+        return []
+
+    if not isinstance(parsed_response, list):
+        print("Error: Response is not a list")
+        return []
+
     chunks = response.candidates[0].grounding_metadata.grounding_chunks if response.candidates[0].grounding_metadata else []
     for rank, item in enumerate(parsed_response, start=0):
         if chunks and len(chunks) > rank:
             chunk = chunks[rank]
-            if chunk.web:
+            if chunk and chunk.web:
                 item['uri'] = chunk.web.uri
 
     return parsed_response
@@ -60,27 +83,40 @@ def send_daily_articles(articles):
     # Создаем клавиатуру
     markup = telebot.types.InlineKeyboardMarkup()
 
-    for i, art in enumerate(articles, 1):
-        text += f"{i}. <b>{art['title']}</b>\n опубликовано {art['published_date']}\n <i>{art['summary']}</i>\n\n"
-        # Добавляем кнопку для каждой статьи
-        button = telebot.types.InlineKeyboardButton(text=f"Читать №{i}", url=art['address'])
-        markup.add(button)
+    steps = len(articles) // 5 + (1 if len(articles) % 5 > 0 else 0)
 
-        if art.get('uri'):
-            uri_button = telebot.types.InlineKeyboardButton(text=f"Источник №{i}", url=art['uri'])
-            markup.add(uri_button)
+    for step in range(0, steps, 1):
+        start_index = step * 5
+        end_index = start_index + 5
+        for i, art in enumerate(articles[start_index:end_index], 1):
+            text += f"{i}. <b>{art['title']}</b>\n опубликовано {art['published_date']}\n"\
+            f"<b>Источник:</b> {art['source_type'].capitalize()}, \n <b>Качество:</b> {art['quality_score'].capitalize()}\n" \
+            f"<i>{art['summary']}</i>\n\n"
+            # Добавляем кнопку для каждой статьи
+            button = telebot.types.InlineKeyboardButton(text=f"Читать №{i}", url=art['address'])
+            markup.add(button)
 
-    # Отправка сообщения
-    try:
-        bot.send_message(my_chat_id, text, parse_mode="HTML", reply_markup=markup)
-        print("Сообщение успешно отправлено!")
-    except Exception as e:
-        print(f"Ошибка при отправке: {e}")
+            if art.get('uri'):
+                uri_button = telebot.types.InlineKeyboardButton(text=f"Источник №{i}", url=art['uri'])
+                markup.add(uri_button)
+
+        # Отправка сообщения
+        try:
+            bot.send_message(my_chat_id, text, parse_mode="HTML", reply_markup=markup)
+            print(f"Сообщение успешно отправлено! Шаг {step + 1} из {steps}")
+        except Exception as e:
+            print(f"Ошибка при отправке: {e}")
 
 def main():
     load_dotenv()
 
     articles = get_gen_ai_pr_scrapping_response()
+
+    if not articles:
+        print("No articles found.")
+        return
+    else:
+        print(f"Found {len(articles)} articles.")
 
     send_daily_articles(articles)
 
